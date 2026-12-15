@@ -1,0 +1,72 @@
+# viewport 390x844@3
+until 600 Patience
+frames 10
+touch =Settings
+until 120 Interface
+frames 10
+touch =3D glasshouse
+frames 10
+touch =2D cards
+frames 10
+touch =Done
+frames 10
+touch =Play
+until 120 Choose your table
+frames 10
+touch =Practice
+until 120 =One Pass
+frames 10
+touch =Thorny
+frames 10
+touch =Draw 3
+frames 10
+touch =One Pass
+frames 10
+touch =Begin
+frames 35
+touch =Stock, 24 cards. Activate to draw.
+frames 24
+touch =Stock, 21 cards. Activate to draw.
+frames 24
+touch =Stock, 18 cards. Activate to draw.
+frames 24
+touch =Stock, 15 cards. Activate to draw.
+frames 24
+touch =Stock, 12 cards. Activate to draw.
+frames 24
+touch =Stock, 9 cards. Activate to draw.
+frames 24
+touch =Stock, 6 cards. Activate to draw.
+frames 24
+touch =Stock, 3 cards. Activate to draw.
+frames 24
+touch =Ace of Clubs
+frames 10
+touch =Foundation Clubs
+frames 24
+touch =Two of Clubs
+frames 10
+touch =Ace of Clubs, Foundation Clubs
+frames 24
+touch =Three of Clubs
+frames 10
+touch =Two of Clubs, Foundation Clubs
+frames 24
+touch =Three of Clubs, Foundation Clubs
+frames 10
+touch =Four of Diamonds
+frames 24
+touch =Two of Hearts
+frames 10
+touch =Three of Clubs
+frames 24
+touch =Seven of Diamonds
+frames 10
+touch =Eight of Spades
+frames 24
+until 120 No moves available.
+save practice-stuck
+touch Undo
+frames 25
+expect Seven of Clubs
+save after-undo

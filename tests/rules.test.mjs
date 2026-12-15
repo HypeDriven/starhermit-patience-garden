@@ -8,16 +8,16 @@ import {
   createGame, createCustomGame, applyCommand, legalActions, canMove, hint,
   serialize, deserialize, stateHash, isWon, isStuck, totalScore, foundationCount,
   rankOf, suitOf, colorOf, makeCard, openReplay, verifyReplay, nextCommandId,
-  canAutoFinish, recordInvalid, normalizeRuleset, cardName,
+  canAutoFinish, recordInvalid, normalizeRuleset, cardName, shuffledLayout,
 } from '../js/rules.js';
 import {
   generateWinnableLayout, verifyCertificate, createWinnableGame,
-  classify, estimateWinRate,
+  classify, estimateWinRate, choosePracticeLayout, winningLine, lastSolvableMove, solvedReplay,
 } from '../js/solver.js';
 import { createRng, hashString, checksum, shuffled } from '../js/rng.js';
 import { Session } from '../js/session.js';
 import {
-  JOURNEY, CHALLENGES, LESSONS, THEMES, ACHIEVEMENTS, practiceDeal, dailyInfo,
+  JOURNEY, CHALLENGES, LESSONS, THEMES, ACHIEVEMENTS, DAILY_TASKS, practiceDeal, dailyInfo, dailyMonth, dailyTaskInfo,
   validateContentIndex,
 } from '../js/content.js';
 
@@ -225,6 +225,56 @@ test('undo disabled ruleset rejects undo', () => {
   const u = applyCommand(r.state, { id: 'b', type: 'undo' });
   assert.equal(u.ok, false);
   assert.equal(u.error, 'undo-disabled');
+  assert.equal(applyCommand(r.state, { type: 'redo' }).error, 'undo-disabled');
+});
+
+test('redo continues a saved undo chain and is discarded when a new move takes its place', () => {
+  let clock = 0;
+  const now = () => clock;
+  const ruleset = { drawCount: 3 };
+  const original = new Session({ mode: 'practice', seed: 42, ruleset, initialState: createGame(42, ruleset), now });
+  assert.ok(original.dispatch({ type: 'draw' }).ok);
+  const first = [...original.state.waste];
+  assert.ok(original.dispatch({ type: 'draw' }).ok);
+  const second = [...original.state.waste];
+  assert.ok(original.undo().ok);
+  assert.ok(original.undo().ok);
+
+  const resumed = Session.restore(JSON.parse(JSON.stringify(original.snapshot())), now);
+  resumed.resume();
+  clock = 500;
+  assert.ok(resumed.dispatch({ type: 'redo' }).ok);
+  assert.deepEqual(resumed.state.waste, first);
+  assert.equal(resumed.state.elapsedMs, 500);
+  assert.equal(resumed.state.undos, 2);
+  assert.ok(resumed.dispatch({ type: 'redo' }).ok);
+  assert.deepEqual(resumed.state.waste, second);
+  const replay = verifyReplay(resumed.envelope);
+  assert.ok(replay.ok, replay.error);
+  assert.equal(stateHash(replay.state), stateHash(resumed.state));
+
+  assert.ok(resumed.undo().ok);
+  assert.ok(resumed.dispatch({ type: 'draw' }).ok);
+  assert.equal(applyCommand(resumed.state, { type: 'redo' }).error, 'nothing-to-redo');
+});
+
+test('Vegas charges once per stock draw and reverses foundation credits with the board', () => {
+  const layout = { stock: [makeCard(0, 0), makeCard(1, 7), makeCard(2, 8)] };
+  const start = createCustomGame(layout, { vegas: true, drawCount: 3 }, 0);
+  const draw = applyCommand(start, { type: 'draw' }).state;
+  assert.equal(draw.waste.length, 3);
+  assert.equal(draw.vegasDelta, -1);
+  const move = applyCommand(draw, {
+    type: 'move', from: { zone: 'waste', pile: 0 }, to: { zone: 'foundation', pile: 0 },
+  });
+  assert.ok(move.ok, move.error);
+  const bank = move.state;
+  assert.equal(bank.vegasDelta, 0);
+  assert.equal(applyCommand(bank, { type: 'draw' }).state.vegasDelta, 0, 'recycling is free');
+  const undone = applyCommand(bank, { type: 'undo' }).state;
+  assert.equal(undone.vegasDelta, -1);
+  assert.equal(applyCommand(undone, { type: 'redo' }).state.vegasDelta, 0);
+  assert.equal(applyCommand(createCustomGame(layout, {}, 0), { type: 'draw' }).state.vegasDelta, undefined);
 });
 
 test('moving off a face-down card reveals it (+5)', () => {
@@ -263,6 +313,35 @@ test('win detection, terminal reason, and time bonus', () => {
   const after = applyCommand(r.state, { id: 'b', type: 'draw' });
   assert.equal(after.ok, false);
   assert.equal(after.error, 'game-over');
+});
+
+test('a rewind chooses the newest provably solvable snapshot and leaves its input intact', () => {
+  const kings = [0, 1, 2, 3].map((s) => makeCard(s, 12));
+  const layout = {
+    stock: [], waste: [],
+    foundations: kings.map((_, s) => Array.from({ length: 12 }, (_, r) => makeCard(s, r))),
+    tableau: kings.map((c) => [{ c, up: true }]).concat([[], [], []]),
+  };
+  const initial = createCustomGame(layout, {}, 17);
+  const closest = applyCommand(initial, {
+    type: 'move', from: { zone: 'tableau', pile: 0 }, to: { zone: 'foundation', pile: 0 },
+  }).state;
+  const blocked = { ...closest, moves: 4 };
+  const before = stateHash(closest);
+  const run = (work) => {
+    let next = work.next();
+    while (!next.done) next = work.next();
+    return next.value;
+  };
+  const answer = run(lastSolvableMove([serialize(initial), serialize(closest), serialize(blocked)], 4));
+  assert.equal(answer.undos, 2);
+  assert.equal(answer.line.length, 3);
+  assert.equal(stateHash(closest), before);
+  const solved = answer.line.reduce((state, command) => applyCommand(state, command).state, closest);
+  assert.ok(isWon(solved));
+  assert.equal(run(winningLine(closest, 1)), null);
+  assert.equal(run(solvedReplay(closest, answer.line, 4)), answer.line);
+  assert.deepEqual(run(solvedReplay(closest, [{ type: 'draw' }], 4)), answer.line);
 });
 
 test('concede ends the game with a reason', () => {
@@ -490,10 +569,188 @@ test('daily is stable per UTC day and differs across days', () => {
   assert.equal(a.id, 'daily-2026-03-01');
 });
 
+test('daily rotates draw rules at the UTC boundary and preserves historical Draw 1', () => {
+  const oldDay = dailyInfo(new Date('2026-12-03T23:59:59Z'));
+  const three = dailyInfo(new Date('2026-12-04T00:00:00Z'));
+  const one = dailyInfo(new Date('2026-12-04T21:00:00-04:00'));
+  const restored = dailyInfo(new Date('2026-12-04T00:00:00Z'), 1);
+  assert.equal(oldDay.ruleset.drawCount, 1);
+  assert.equal(three.ruleset.drawCount, 3);
+  assert.equal(one.ruleset.drawCount, 1);
+  assert.equal(restored.ruleset.drawCount, 1);
+  assert.equal(restored.id, three.id);
+  assert.equal(restored.seed, three.seed);
+  const { layout, certificate } = generateWinnableLayout(three.seed, three.ruleset);
+  assert.deepEqual(verifyCertificate(layout, three.ruleset, certificate), { ok: true });
+});
+
+test('UTC calendar keeps earlier seeds, records a finished month, and disables future days', () => {
+  const february = dailyMonth('2024-02', '2024-03-01', {});
+  assert.equal(february.days.length, 29);
+  assert.equal(february.offset, 4);
+  assert.equal(february.previous, '2024-01');
+  assert.equal(february.next, '2024-03');
+  const dailies = Object.fromEntries(february.days.map(({ date }) => [date, { won: true }]));
+  assert.equal(dailyMonth('2024-02', '2024-03-01', dailies).wins, 29);
+  const march = dailyMonth('2024-03', '2024-03-01', { '2024-03-02': { won: true } });
+  assert.equal(march.next, null);
+  assert.equal(march.wins, 0);
+  assert.deepEqual(march.days.slice(0, 2).map(({ available }) => available), [true, false]);
+  const last = february.days.at(-1).date;
+  assert.deepEqual(dailyInfo(new Date(last)), dailyInfo(new Date(`${last}T23:59:59Z`)));
+});
+
+test('the five Daily tasks use the date seed and each has a legal winning line under its own rules', () => {
+  for (const day of ['2026-12-03', '2026-12-04']) {
+    const date = new Date(day);
+    const base = dailyInfo(date);
+    const tasks = DAILY_TASKS.map(({ id }) => dailyTaskInfo(date, id));
+    assert.equal(new Set(tasks.map(({ id }) => id)).size, 5);
+    for (const task of tasks) {
+      assert.equal(task.seed, base.seed);
+      assert.equal(task.day, day);
+      assert.ok(task.id.startsWith(base.id + '-'));
+      const { layout, certificate } = generateWinnableLayout(task.seed, task.ruleset);
+      const session = new Session({
+        mode: 'daily', contentId: task.id, seed: task.seed, ruleset: task.ruleset, layout,
+        initialState: createCustomGame(layout, task.ruleset, task.seed), constraint: task.constraint, now: () => 0,
+      });
+      for (const command of certificate) assert.ok(session.dispatch(command).ok);
+      assert.ok(session.finalizeIfEnded());
+      assert.equal(session.state.status, 'won');
+      assert.ok(verifyReplay(session.envelope).ok);
+    }
+    assert.equal(tasks[0].constraint.type, 'moves');
+    assert.equal(tasks[1].constraint.type, 'time');
+    assert.equal(tasks[2].ruleset.maxRedeals, 0);
+    assert.equal(tasks[3].ruleset.drawCount, 3);
+    assert.equal(tasks[4].ruleset.allowUndo, false);
+  }
+});
+
+test('a move beyond the cap and a clock expiry are replayable losses', () => {
+  const deal = dailyTaskInfo(new Date('2026-12-03'), 'move-cap');
+  const { layout, certificate } = generateWinnableLayout(deal.seed, deal.ruleset);
+  let elapsed = 0;
+  const start = (constraint) => new Session({
+    mode: 'daily', contentId: deal.id, seed: deal.seed, ruleset: deal.ruleset, layout,
+    initialState: createCustomGame(layout, deal.ruleset, deal.seed), constraint, now: () => elapsed,
+  });
+  const tooMany = start({ type: 'moves', limit: certificate.length - 1 });
+  for (const command of certificate) assert.ok(tooMany.dispatch(command).ok);
+  assert.equal(tooMany.state.terminalReason, 'move-limit-exceeded');
+  assert.equal(tooMany.state.moves, certificate.length - 1);
+  assert.ok(tooMany.finalizeIfEnded());
+  assert.ok(verifyReplay(tooMany.envelope).ok);
+  const tooLate = start({ type: 'time', limitMs: 1000 });
+  elapsed = 1000;
+  assert.equal(tooLate.tick(), null);
+  elapsed++;
+  assert.equal(tooLate.tick().at(-1).type, 'lose');
+  assert.equal(tooLate.state.terminalReason, 'time-limit-exceeded');
+  assert.ok(tooLate.finalizeIfEnded());
+  assert.equal(tooLate.breakdown().ms, 1001);
+  assert.equal(tooLate.breakdown().moves, 0);
+  assert.ok(verifyReplay(tooLate.envelope).ok);
+});
+
 test('practice deals are deterministic per level+salt', () => {
   const a = practiceDeal('medium', 3);
   const b = practiceDeal('medium', 3);
   assert.deepEqual(a, b);
+});
+
+test('random Practice preserves its profile, draw rules and exact deal across a replay and save', () => {
+  const random = practiceDeal('medium', 2048, true, 3, false);
+  const guided = practiceDeal('medium', 2048, true, 3);
+  assert.equal(random.id, 'practice-random-medium-2048');
+  assert.deepEqual(random.ruleset, guided.ruleset);
+  assert.notEqual(random.seed, practiceDeal('medium', 2049, true, 3, false).seed);
+  const deal = () => shuffledLayout(random.seed, random.ruleset, random.ruleset.targets);
+  const layout = deal();
+  assert.deepEqual(layout, deal());
+  assert.notDeepEqual(layout.tableau, generateWinnableLayout(guided.seed, guided.ruleset).layout.tableau);
+  assert.deepEqual(layout.tableau.map(pile => pile.length), random.ruleset.targets);
+  assert.equal(new Set([...layout.stock, ...layout.tableau.flat().map(card => card.c)]).size, 52);
+  const options = { ...random, mode: 'practice', contentId: random.id, layout, now: () => 0 };
+  const session = new Session({ ...options, initialState: createCustomGame(layout, random.ruleset, random.seed) });
+  assert.ok(session.dispatch({ type: 'draw' }).ok);
+  const restored = Session.restore(JSON.parse(JSON.stringify(session.snapshot())), () => 0);
+  assert.equal(restored.contentId, random.id);
+  assert.equal(restored.state.stock.length, layout.stock.length - 3);
+  assert.equal(restored.state.ruleset.maxRedeals, 0);
+  const replay = verifyReplay(restored.envelope);
+  assert.ok(replay.ok, replay.error);
+  assert.equal(stateHash(replay.state), stateHash(session.state));
+});
+
+test('Practice shuffle changes how deeply low cards sit at the same shape and draw rules', () => {
+  for (const winnableOnly of [true, false]) {
+    const deal = practiceDeal('medium', 2048, true, 3, winnableOnly);
+    const choose = shuffle => choosePracticeLayout(deal.seed, deal.ruleset, winnableOnly, shuffle);
+    const easy = choose('easy');
+    const medium = choose('medium');
+    const hard = choose('hard');
+    assert.ok(easy.earlyCardDepth <= medium.earlyCardDepth);
+    assert.ok(medium.earlyCardDepth <= hard.earlyCardDepth);
+    assert.ok(easy.earlyCardDepth < hard.earlyCardDepth);
+    assert.deepEqual(hard, choose('hard'));
+    assert.notDeepEqual(easy.layout.tableau, hard.layout.tableau);
+    for (const variant of [easy, medium, hard]) {
+      assert.deepEqual(variant.layout.tableau.map(pile => pile.length), deal.ruleset.targets);
+      if (winnableOnly) assert.ok(verifyCertificate(variant.layout, deal.ruleset, variant.certificate).ok);
+      else assert.equal(variant.certificate, null);
+    }
+  }
+  assert.equal(practiceDeal('easy', 0, false, 1, true, 'hard').id, 'practice-easy-0-hard');
+});
+
+test('Draw 3 works with all Practice difficulties, including One Pass and save restore', () => {
+  for (const level of ['gentle', 'easy', 'medium', 'hard', 'thorny']) {
+    const deal = practiceDeal(level, 0, true, 3);
+    const { layout, certificate } = generateWinnableLayout(deal.seed, deal.ruleset);
+    assert.deepEqual(verifyCertificate(layout, deal.ruleset, certificate), { ok: true });
+    const session = new Session({ mode: 'practice', contentId: deal.id, seed: deal.seed, layout,
+      ruleset: deal.ruleset, initialState: createCustomGame(layout, deal.ruleset, deal.seed), now: () => 0 });
+    assert.equal(session.dispatch({ type: 'draw' }).ok, true);
+    const restored = Session.restore(JSON.parse(JSON.stringify(session.snapshot())), () => 0);
+    assert.equal(restored.state.ruleset.drawCount, 3);
+    assert.equal(restored.state.ruleset.maxRedeals, 0);
+    assert.equal(restored.state.stock.length, layout.stock.length - 3);
+    assert.equal(restored.state.waste.length, 3);
+  }
+});
+
+test('one-pass Practice stays winnable and keeps its rules and moves after restoring a save', () => {
+  const regular = practiceDeal('easy', 0);
+  const onePass = practiceDeal('easy', 0, true);
+  assert.equal(regular.seed, onePass.seed);
+  assert.equal(regular.ruleset.maxRedeals, Infinity);
+  const { layout, certificate } = generateWinnableLayout(onePass.seed, onePass.ruleset);
+  assert.deepEqual(verifyCertificate(layout, onePass.ruleset, certificate), { ok: true });
+
+  const session = new Session({ mode: 'practice', contentId: onePass.id, seed: onePass.seed,
+    layout, ruleset: onePass.ruleset, initialState: createCustomGame(layout, onePass.ruleset, onePass.seed), now: () => 0 });
+  const move = legalActions(session.state).find((a) => a.type === 'move' && a.to.zone === 'tableau');
+  assert.ok(move);
+  assert.equal(session.dispatch(move).ok, true);
+  assert.equal(session.dispatch({ type: 'draw' }).ok, true);
+  session.pause();
+
+  const saved = JSON.parse(JSON.stringify(session.snapshot()));
+  const restored = Session.restore(saved, () => 0);
+  assert.equal(restored.state.ruleset.maxRedeals, 0);
+  assert.equal(restored.state.moves, 2);
+  assert.deepEqual(restored.state.tableau, session.state.tableau);
+  assert.deepEqual(restored.state.stock, session.state.stock);
+  assert.deepEqual(restored.state.waste, session.state.waste);
+  restored.resume();
+  while (restored.state.stock.length) assert.equal(restored.dispatch({ type: 'draw' }).ok, true);
+
+  assert.equal(restored.state.status, 'active');
+  assert.ok(restored.state.waste.length > 0);
+  assert.equal(restored.dispatch({ type: 'draw' }).error, 'no-redeals-left');
+  assert.equal(legalActions(restored.state).some((a) => a.type === 'draw'), false);
 });
 
 test('lesson layouts are legal starting states with expected first steps available', () => {

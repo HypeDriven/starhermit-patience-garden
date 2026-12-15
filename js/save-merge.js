@@ -42,6 +42,7 @@ export function mergeProgress(remote, local) {
     if (!!x.won !== !!y.won) return x.won ? x : y;
     return (y.score || 0) > (x.score || 0) ? y : x;
   });
+  out.dailyTasks = mergeEntries(a.dailyTasks, b.dailyTasks, (x, y) => x === true || y === true);
   out.mastery = { ...obj(a.mastery), ...obj(b.mastery), stagesCompleted: Object.keys(out.journey).length };
   return out;
 }

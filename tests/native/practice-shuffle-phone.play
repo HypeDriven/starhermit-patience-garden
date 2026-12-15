@@ -1,0 +1,64 @@
+# viewport 390x844@3
+until 600 Patience
+frames 10
+touch =Settings
+until 120 Interface
+frames 10
+touch =3D glasshouse
+frames 10
+touch =2D cards
+frames 10
+touch =Done
+frames 10
+touch =Play
+until 120 Choose your table
+frames 10
+touch =Practice
+until 120 =Easy shuffle
+frames 10
+touch =Easy shuffle
+frames 10
+touch =Begin
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+save easy-opening
+touch =Toggle objective panel
+until 90 =Easy shuffle
+expect =Winnable deal
+touch =Toggle objective panel
+frames 10
+touch =Pause (Esc)
+until 120 =Leave game
+frames 10
+touch =Leave game
+until 120 =Play
+frames 10
+touch =Play
+until 120 Choose your table
+frames 10
+touch =Practice
+until 120 =Hard shuffle
+frames 10
+touch =Hard shuffle
+frames 10
+touch =Begin
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+save hard-opening
+touch =Toggle objective panel
+until 90 =Hard shuffle
+expect =Winnable deal
+touch =Toggle objective panel
+frames 10
+touch Stock, 11 cards. Activate to draw.
+until 120 Stock, 10 cards. Activate to draw.
+frames 20
+touch =Pause (Esc)
+until 120 Restart this deal
+frames 10
+touch =Restart this deal
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+save hard-restarted
+touch =Toggle objective panel
+until 90 =Hard shuffle

@@ -9,9 +9,9 @@
 // difficulty measurement.
 
 import {
-  createGame, createCustomGame, legalActions, applyCommand, serialize,
+  createGame, createCustomGame, legalActions, applyCommand, serialize, deserialize,
   rankOf, suitOf, colorOf, canPlaceOnFoundation, isWon, makeCard,
-  normalizeRuleset,
+  normalizeRuleset, shuffledLayout,
 } from './rules.js';
 import { createRng, hashString } from './rng.js';
 
@@ -131,6 +131,40 @@ export function createWinnableGame(seed, ruleset = {}) {
   return state;
 }
 
+/** How many cards or stock draws stand between the player and the low ranks. */
+function earlyCardDepth(layout, drawCount) {
+  let score = 0;
+  for (const pile of layout.tableau) {
+    for (const [index, card] of pile.entries()) {
+      if (!card.up) score += Math.max(0, 4 - rankOf(card.c)) * (pile.length - index - 1);
+    }
+  }
+  for (const [index, card] of layout.stock.entries()) {
+    score += Math.max(0, 4 - rankOf(card)) * Math.ceil((layout.stock.length - index) / drawCount);
+  }
+  return score;
+}
+
+/** Bias the opening without changing the profile or the chosen solvability rule. */
+export function choosePracticeLayout(seed, ruleset, winnableOnly, shuffle) {
+  const drawCount = normalizeRuleset(ruleset).drawCount;
+  const candidate = (dealSeed) => {
+    const deal = winnableOnly
+      ? generateWinnableLayout(dealSeed, ruleset)
+      : { layout: shuffledLayout(dealSeed, ruleset, ruleset.targets), certificate: null };
+    return { ...deal, earlyCardDepth: earlyCardDepth(deal.layout, drawCount) };
+  };
+  let selected = candidate(seed);
+  if (shuffle !== 'easy' && shuffle !== 'hard') return selected;
+  const direction = shuffle === 'easy' ? -1 : 1;
+  const rng = createRng((seed ^ hashString('patience-garden/practice-shuffle')) >>> 0);
+  for (let i = 0; i < 8; i++) {
+    const alternative = candidate(Math.floor(rng() * 0x100000000));
+    if ((alternative.earlyCardDepth - selected.earlyCardDepth) * direction > 0) selected = alternative;
+  }
+  return selected;
+}
+
 // ---------------------------------------------------------------------------
 // Bounded search classifier (difficulty measurement / content validation)
 // ---------------------------------------------------------------------------
@@ -175,19 +209,26 @@ function normalize(state) {
 }
 
 /** Prioritise moves that reveal cards and safe foundation builds. */
-function orderActions(state, actions) {
+function orderActions(state, actions, retainAlternatives = false) {
   const minF = Math.min(...state.foundations.map((f, s) => (s < state.ruleset.suitCount ? f.length : 99)));
   const moves = [];
   const draws = [];
+  const alternatives = [];
   for (const a of actions) {
     if (a.type === 'draw') { draws.push(a); continue; }
     const card = a.cards[0];
-    if (a.from.zone === 'foundation') continue; // never regress in search
+    if (a.from.zone === 'foundation') {
+      if (retainAlternatives) alternatives.push(a);
+      continue;
+    }
     if (a.from.zone === 'tableau' && a.to.zone === 'tableau') {
       const src = state.tableau[a.from.pile];
       const dst = state.tableau[a.to.pile];
-      if (a.from.index === 0 && dst.length === 0) continue; // no-op shuffle
-      if (rankOf(card) === 12 && dst.length === 0 && a.from.index > 0 && src[a.from.index - 1].up) continue;
+      if (dst.length === 0 && (a.from.index === 0 ||
+          (rankOf(card) === 12 && src[a.from.index - 1].up))) {
+        if (retainAlternatives) alternatives.push(a);
+        continue;
+      }
     }
     let w = 0;
     if (a.to.zone === 'foundation') w += rankOf(card) <= minF + 1 ? 30 : 12;
@@ -200,7 +241,64 @@ function orderActions(state, actions) {
     moves.push({ a, w });
   }
   moves.sort((x, y) => y.w - x.w);
-  return moves.map((m) => m.a).concat(draws);
+  return moves.map((m) => m.a).concat(draws, alternatives);
+}
+
+/** Find a legal winning line without modifying the deal. Yield between nodes for the UI. */
+export function* winningLine(initial, nodeCap = DEFAULT_NODE_CAP, moveLimit = Infinity) {
+  const start = deserialize(initial);
+  const commands = [];
+  const seen = new Map();
+  let nodes = 0;
+  function* search(state) {
+    yield;
+    if (++nodes > nodeCap || state.moves > moveLimit) return false;
+    if (isWon(state)) return true;
+    if (commands.length >= 512) return false;
+    const recycle = Number.isFinite(state.ruleset.maxRedeals) ? state.redealsUsed : 0;
+    const key = `${layoutKey(state)}#${recycle}`;
+    if ((seen.get(key) ?? Infinity) <= state.moves) return false;
+    seen.set(key, state.moves);
+    for (const action of orderActions(state, legalActions(state), true)) {
+      if (nodes >= nodeCap) break;
+      const command = action.type === 'draw' ? { type: 'draw' }
+        : { type: 'move', from: action.from, to: action.to };
+      const result = applyCommand(state, command);
+      if (!result.ok) continue;
+      result.state.history = [];
+      commands.push(command);
+      if (yield* search(result.state)) return true;
+      commands.pop();
+    }
+    return false;
+  }
+  return (yield* search(start)) ? commands : null;
+}
+
+/** Try available undo positions newest-first, returning only one with a verified line. */
+export function* lastSolvableMove(history, moveLimit = Infinity) {
+  const perPosition = Math.max(24, Math.min(480, Math.floor(12000 / history.length)));
+  for (let index = history.length - 1; index >= 0; index--) {
+    const line = yield* winningLine(history[index], index === 0 ? 4800 : perPosition, moveLimit);
+    if (line) return { undos: history.length - index, line };
+  }
+  return null;
+}
+
+/** Check a known certificate against the exact opening before resorting to search. */
+export function* solvedReplay(initial, certificate, moveLimit = Infinity) {
+  if (certificate) {
+    let state = deserialize(initial);
+    for (const command of certificate) {
+      yield;
+      const result = applyCommand(state, command);
+      if (!result.ok || result.state.moves > moveLimit) break;
+      result.state.history = [];
+      state = result.state;
+    }
+    if (isWon(state)) return certificate;
+  }
+  return yield* winningLine(initial, 16000, moveLimit);
 }
 
 /**

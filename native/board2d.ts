@@ -115,10 +115,11 @@ export function board2d(region: { x: number; y: number; width: number; height: n
   const availH = region.y + region.height - tabY - 8;
 
   // ---- stock
+  const recycles = Rules.canRedeal(st);
   const stockLabel = st.stock.length ? T("Stock, {n} cards. Activate to draw.", { n: st.stock.length })
-    : st.waste.length ? T("Stock empty. Activate to recycle the waste.") : T("Stock empty.");
+    : recycles ? T("Stock empty. Activate to recycle the waste.") : T("Stock empty.");
   widget(stockLabel, stockBox, "button", (r, sc) => {
-    slot(r, sc, "⟳", "stock", 0, true);
+    slot(r, sc, recycles ? "⟳" : "", "stock", 0, true);
     if (st.stock.length) back(r, sc);
   }, () => tap({ zone: "stock", pile: 0 }));
   if (kb?.zone === "stock") outline(stockBox, token("accent"), 3);

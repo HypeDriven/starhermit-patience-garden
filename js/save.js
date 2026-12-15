@@ -44,6 +44,7 @@ export const DEFAULT_PROGRESS = {
   lessons: {},          // lessonId -> { completedAt }
   challenges: {},       // challengeId -> { completed, bestScore, bestMs }
   dailies: {},          // 'YYYY-MM-DD' -> { score, moves, ms, won }
+  dailyTasks: {},       // 'YYYY-MM-DD/task-id' -> true when won
   mastery: { stagesCompleted: 0 },
 };
 
@@ -76,6 +77,8 @@ export function emptySave() {
     achievements: clone(DEFAULT_ACHIEVEMENTS),
     scores: { version: 1, entries: [] },
     session: null,
+    vegasRounds: {},
+    drawResults: {},
   };
 }
 
@@ -87,7 +90,7 @@ export function normalize(raw) {
   const achievements = doc(d.achievements, DEFAULT_ACHIEVEMENTS);
   if (!obj(achievements.unlocked)) achievements.unlocked = {};
   const progress = doc(d.progress, DEFAULT_PROGRESS);
-  for (const k of ['journey', 'lessons', 'challenges', 'dailies']) if (!obj(progress[k])) progress[k] = {};
+  for (const k of ['journey', 'lessons', 'challenges', 'dailies', 'dailyTasks']) if (!obj(progress[k])) progress[k] = {};
   if (!obj(progress.mastery)) progress.mastery = { stagesCompleted: Object.keys(progress.journey).length };
   return {
     version: SAVE_VERSION,
@@ -96,12 +99,25 @@ export function normalize(raw) {
     achievements,
     scores,
     session: obj(d.session) ? clone(d.session) : null,
+    vegasRounds: Object.fromEntries(Object.entries(obj(d.vegasRounds) || {}).filter(([id, round]) =>
+      id.startsWith('s-') && Number.isSafeInteger(round?.revision) && round.revision > 0 &&
+      Number.isSafeInteger(round?.delta) && Number.isFinite(round?.updatedAt)).sort(([a], [b]) => a.localeCompare(b))),
+    drawResults: Object.fromEntries(Object.entries(obj(d.drawResults) || {}).filter(([id, result]) =>
+      id.startsWith('s-') && [1, 3, -1, -3].includes(result)).sort(([a], [b]) => a.localeCompare(b))),
   };
 }
 
 /** Merge two saves (another device saved since, or the old cloud slot): nothing either earned is dropped; this device's round in progress wins. */
 export function mergeSave(remote, local) {
   const a = normalize(remote), b = normalize(local);
+  const vegasRounds = { ...a.vegasRounds };
+  for (const [id, round] of Object.entries(b.vegasRounds)) {
+    if (isNewerVegasRound(round, vegasRounds[id])) vegasRounds[id] = round;
+  }
+  const drawResults = { ...a.drawResults };
+  for (const [id, result] of Object.entries(b.drawResults)) {
+    recordDrawResult(drawResults, id, Math.abs(result), result > 0);
+  }
   return {
     version: SAVE_VERSION,
     progress: mergeProgress(a.progress, b.progress),
@@ -109,7 +125,46 @@ export function mergeSave(remote, local) {
     achievements: mergeAchievements(a.achievements, b.achievements),
     scores: mergeScores(a.scores, b.scores),
     session: b.session ?? a.session,
+    vegasRounds,
+    drawResults,
   };
+}
+
+/** One record per completed session. The sign records the outcome and the magnitude the draw count. */
+export function recordDrawResult(results, id, drawCount, won) {
+  if (!id.startsWith('s-') || (drawCount !== 1 && drawCount !== 3)) return;
+  const result = won ? drawCount : -drawCount;
+  results[id] = Math.max(results[id] ?? result, result);
+}
+
+export function drawRuleStats(save) {
+  const stats = { 1: { games: 0, wins: 0 }, 3: { games: 0, wins: 0 } };
+  for (const result of Object.values(save.drawResults)) {
+    const record = stats[Math.abs(result)];
+    record.games++;
+    if (result > 0) record.wins++;
+  }
+  return stats;
+}
+
+function isNewerVegasRound(round, previous) {
+  return !previous || round.revision > previous.revision ||
+    (round.revision === previous.revision && (round.updatedAt > previous.updatedAt ||
+      (round.updatedAt === previous.updatedAt && round.delta < previous.delta)));
+}
+
+/** Keep the current net credits for a round, including reversals caused by Undo. */
+export function recordVegasRound(save, id, revision, delta) {
+  if (!id.startsWith('s-') || !Number.isSafeInteger(delta) || !Number.isSafeInteger(revision) || revision < 1) return;
+  const previous = save.vegasRounds[id];
+  if (!previous && delta === 0) return;
+  if (previous?.revision === revision && previous.delta === delta) return;
+  const round = { revision, delta, updatedAt: Date.now() };
+  if (isNewerVegasRound(round, previous)) save.vegasRounds[id] = round;
+}
+
+export function vegasBalance(save) {
+  return Object.values(save.vegasRounds).reduce((balance, round) => balance + round.delta, 0);
 }
 
 export function sameSave(a, b) {

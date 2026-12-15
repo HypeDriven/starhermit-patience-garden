@@ -47,6 +47,10 @@ export function tokensFor(themeId: string, highContrast: boolean): Tokens {
 
 export function initStyles(): void {
   const css = files.readJson("assets/ui-style.json") as unknown as ui.CssStyles;
+  const calendarDay: ui.Style = {
+    ...css.styles[".btn"], minWidth: 0,
+    padding: { top: 8, bottom: 8, start: 2, end: 2 },
+  };
   __l10nSetFont({ family: "sans-serif" });
   ui.setTheme({
     fontSize: 16, smallSize: 13.6, headingSize: 24, padding: 8, spacing: 10, radius: 10,
@@ -56,6 +60,11 @@ export function initStyles(): void {
   ui.setTokens(css.tokens);
   __l10nStyles({
     ...css.styles,
+    ".calendar-day": calendarDay,
+    ".calendar-day-selected": {
+      ...calendarDay, background: "$hover",
+      border: { width: 2, color: "$accent", style: "solid" },
+    },
     label: { text: { color: "$text" } },
     paragraph: { text: { color: "$text" } },
     heading: { text: { color: "$text" } },

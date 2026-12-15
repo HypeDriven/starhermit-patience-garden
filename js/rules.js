@@ -67,6 +67,7 @@ export function normalizeRuleset(overrides = {}) {
   }
   r.allowUndo = !!r.allowUndo;
   r.allFaceUp = !!r.allFaceUp;
+  if (r.vegas !== true) delete r.vegas;
   return r;
 }
 
@@ -82,9 +83,10 @@ export function dealDeck(seed, ruleset = DEFAULT_RULESET) {
 }
 
 function emptyState(seed, ruleset) {
+  const normalized = normalizeRuleset(ruleset);
   return {
     version: RULES_VERSION,
-    ruleset: normalizeRuleset(ruleset),
+    ruleset: normalized,
     seed: seed >>> 0,
     stock: [], waste: [], redealsUsed: 0,
     foundations: [[], [], [], []],
@@ -94,21 +96,23 @@ function emptyState(seed, ruleset) {
     status: 'active', terminalReason: null,
     elapsedMs: 0,
     custom: false,
+    ...(normalized.vegas ? { vegasDelta: 0 } : {}),
   };
+}
+
+/** Deal a shuffled deck into the requested tableau shape. */
+export function shuffledLayout(seed, ruleset = DEFAULT_RULESET, targets = [1, 2, 3, 4, 5, 6, 7]) {
+  const stock = dealDeck(seed, ruleset);
+  const tableau = targets.map(count => Array.from({ length: count }, (_, i) => ({
+    c: stock.pop(), up: i === count - 1 || !!ruleset.allFaceUp,
+  })));
+  return { stock, tableau }; // top of stock is the END of the array
 }
 
 /** Create a fresh game dealt from a seed. */
 export function createGame(seed, ruleset = DEFAULT_RULESET) {
   const state = emptyState(seed, ruleset);
-  const deck = dealDeck(seed, state.ruleset);
-  for (let pile = 0; pile < 7; pile++) {
-    for (let i = 0; i <= pile; i++) {
-      const c = deck.pop();
-      state.tableau[pile].push({ c, up: i === pile || state.ruleset.allFaceUp });
-    }
-  }
-  state.stock = deck; // top of stock is the END of the array
-  return state;
+  return { ...state, ...shuffledLayout(seed, state.ruleset) };
 }
 
 /** Create a game from an explicit layout (tutorial / authored content). */
@@ -130,7 +134,7 @@ export function createCustomGame(layout, ruleset = DEFAULT_RULESET, seed = 0) {
 // ---------------------------------------------------------------------------
 
 export function serialize(state) {
-  const { history, ...rest } = state; // history is session-only, not serialized
+  const { history, redoHistory, ...rest } = state; // move history is stored by the session
   return JSON.parse(JSON.stringify(rest));
 }
 
@@ -343,7 +347,6 @@ function clone(state) {
 function pushHistory(state) {
   if (!state.ruleset.allowUndo) return;
   const snap = serialize(state);
-    delete snap.history;
   state.history = state.history || [];
   state.history.push(snap);
   if (state.history.length > 400) state.history.shift();
@@ -387,6 +390,7 @@ export function applyCommand(prev, cmd) {
   }
   const state = clone(prev);
   state.history = prev.history ? prev.history.slice() : [];
+  if (prev.redoHistory) state.redoHistory = prev.redoHistory.slice();
   const events = [];
   let next = null; // set when the command mutates state
 
@@ -396,6 +400,7 @@ export function applyCommand(prev, cmd) {
         pushHistory(state);
         const n = Math.min(state.ruleset.drawCount, state.stock.length);
         for (let i = 0; i < n; i++) state.waste.push(state.stock.pop());
+        if (state.ruleset.vegas) state.vegasDelta -= 1;
         events.push({ type: 'draw', count: n });
       } else if (canRedeal(state)) {
         pushHistory(state);
@@ -469,10 +474,27 @@ export function applyCommand(prev, cmd) {
       if (history.length === 0) return { ok: false, error: 'nothing-to-undo' };
       const restored = deserialize(history[history.length - 1]);
       restored.history = history.slice(0, -1);
+      restored.redoHistory = [...(prev.redoHistory || []), serialize(prev)];
       restored.undos = prev.undos + 1;
       restored.turn = prev.turn; // turn remains monotonic across undo
       events.push({ type: 'undo' });
       return { ok: true, state: { ...restored, turn: prev.turn }, events };
+    }
+
+    case 'redo': {
+      if (!state.ruleset.allowUndo) return { ok: false, error: 'undo-disabled' };
+      if (!state.redoHistory?.length) return { ok: false, error: 'nothing-to-redo' };
+      const restored = deserialize(state.redoHistory.pop());
+      pushHistory(state);
+      restored.history = state.history;
+      restored.redoHistory = state.redoHistory;
+      restored.undos = prev.undos;
+      restored.hints = Math.max(prev.hints, restored.hints);
+      restored.invalids = Math.max(prev.invalids, restored.invalids);
+      restored.elapsedMs = prev.elapsedMs;
+      restored.turn = prev.turn + 1;
+      events.push({ type: 'redo' });
+      return { ok: true, state: restored, events };
     }
 
     case 'hint': { // assist — recorded in the log so replay reconstructs it
@@ -503,7 +525,11 @@ export function applyCommand(prev, cmd) {
   }
 
   if (next) {
-    next.moves += (cmd.type === 'autofinish' || cmd.type === 'hint') ? 0 : 1;
+    if (cmd.type === 'draw' || cmd.type === 'move' || cmd.type === 'autofinish') delete next.redoHistory;
+    if (next.ruleset.vegas) next.vegasDelta += foundationCount(next) - foundationCount(prev);
+    const countsAsMove = cmd.type !== 'autofinish' && cmd.type !== 'hint' &&
+      !(cmd.type === 'fail' && cmd.countMove === false);
+    if (countsAsMove) next.moves += 1;
     next.turn = prev.turn + 1;
     finishIfWon(next, events);
     return { ok: true, state: next, events };

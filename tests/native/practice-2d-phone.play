@@ -204,3 +204,11 @@ until 300 The garden blooms
 frames 30
 expect Every foundation stands complete.
 save practice-2d-results
+frames 10
+touch =Home
+until 180 Profile
+frames 10
+touch =Profile
+until 120 Win rate
+expect 100%
+save profile-draw-rates

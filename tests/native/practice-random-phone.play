@@ -1,0 +1,67 @@
+# viewport 390x844@3
+until 600 Patience
+frames 10
+touch =Settings
+until 120 Interface
+frames 10
+touch =3D glasshouse
+frames 10
+touch =2D cards
+frames 10
+touch =Done
+frames 10
+touch =Play
+until 120 Choose your table
+frames 10
+touch =Practice
+until 120 A solution is guaranteed.
+frames 10
+touch =Winnable only
+until 90 Random deals may be impossible.
+frames 10
+touch =Draw 3
+frames 10
+touch =Begin
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+touch =Toggle objective panel
+until 90 =Random deal
+save random-mode
+touch =Toggle objective panel
+frames 10
+save random-opening
+touch Stock, 11 cards. Activate to draw.
+until 120 Stock, 8 cards. Activate to draw.
+frames 20
+touch =Pause (Esc)
+until 120 Restart this deal
+frames 10
+touch =Restart this deal
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+save random-restarted
+touch =Toggle objective panel
+until 90 =Random deal
+touch =Toggle objective panel
+frames 10
+touch =Pause (Esc)
+until 120 =Leave game
+frames 10
+touch =Leave game
+until 120 =Play
+frames 10
+touch =Play
+until 120 Choose your table
+frames 10
+touch =Practice
+until 120 Random deals may be impossible.
+frames 10
+touch =Winnable only
+until 90 A solution is guaranteed.
+frames 10
+touch =Begin
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+touch =Toggle objective panel
+until 90 =Winnable deal
+save guided-mode

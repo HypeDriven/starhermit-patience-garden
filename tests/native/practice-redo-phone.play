@@ -1,0 +1,41 @@
+# viewport 390x844@3
+until 600 Patience
+frames 10
+touch =Settings
+until 120 Interface
+frames 10
+touch =3D glasshouse
+frames 10
+touch =2D cards
+frames 10
+touch =Done
+frames 10
+touch =Play
+until 120 Choose your table
+frames 10
+touch =Practice
+until 120 =Draw 3
+frames 10
+touch =Draw 3
+frames 10
+touch =Begin
+until 300 Stock, 11 cards. Activate to draw.
+frames 20
+touch Stock, 11 cards. Activate to draw.
+until 120 Stock, 8 cards. Activate to draw.
+frames 20
+touch =↩ Undo
+until 120 Stock, 11 cards. Activate to draw.
+expect =Redo
+save redo-available
+frames 20
+touch =Redo
+until 120 Stock, 8 cards. Activate to draw.
+save redo-restored
+frames 20
+touch =↩ Undo
+until 120 Stock, 11 cards. Activate to draw.
+frames 20
+touch Stock, 11 cards. Activate to draw.
+until 120 Stock, 8 cards. Activate to draw.
+save redo-new-move

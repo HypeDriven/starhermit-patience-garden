@@ -22,7 +22,7 @@ import { clipboard, frame, levelSettings, onFixedUpdate, onPreferencesChange, on
 import { onAction, onPointerButton, onPointerMove, onTouch, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { Content, Rules, SessionClass, Solver, type Action, type Breakdown, type GameEvent, type Loc, type Session, type Stage } from "./game.ts";
+import { Content, Rules, Save, SessionClass, Solver, type Action, type Breakdown, type DailyTaskId, type GameEvent, type Loc, type Ruleset, type Session, type ShuffleStrength, type SolutionMove, type Stage, type State } from "./game.ts";
 import * as audio from "./audio.ts";
 import { N, S, T, cardLabel, fmtTime } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -31,18 +31,29 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { applyTokens, initStyles } from "./style.ts";
 
-export type ScreenName = "title" | "modes" | "setup" | "journey" | "learn" | "pause" | "results" | "settings" | "help" | "profile" | "scores";
+export type ScreenName = "title" | "modes" | "setup" | "journey" | "learn" | "pause" | "results" | "settings" | "help" | "profile" | "scores" | "calendar" | "daily-tasks";
 export type SetupMode = "practice" | "challenge" | "daily" | "journey" | "score";
-export interface Screen { name: ScreenName; mode?: SetupMode; stage?: number }
+export interface Screen { name: ScreenName; mode?: SetupMode; stage?: number; month?: string; day?: string }
 export interface Config {
-  mode: string; lessonId?: string; stage?: number; challengeId?: string; level?: string; salt?: number; scoreProfile?: string; scoreBand?: string;
+  mode: string; lessonId?: string; stage?: number; challengeId?: string; level?: string; salt?: number; onePass?: boolean;
+  drawCount?: 1 | 3; dailyDay?: string; dailyArchive?: boolean; dailyTask?: DailyTaskId;
+  scoreProfile?: string; scoreBand?: string; vegas?: boolean; winnableOnly?: boolean; shuffle?: ShuffleStrength;
 }
 export interface ResultsView {
   headline: string; sub: string; stars: number; breakdown: Breakdown; progressNote: string; achievements: string[]; nextLabel: string | null;
 }
+interface SolutionReplay {
+  original: Session;
+  opening: State;
+  search: ReturnType<typeof Solver.solvedReplay>;
+  moves: SolutionMove[] | null;
+  cursor: number;
+  nextAt: number;
+  playing: boolean;
+}
 
 /** Full-page screens (the title, mode select, setup, Journey and Learn) cover the table; the rest are overlays. */
-export const PAGES = new Set<ScreenName>(["title", "modes", "setup", "journey", "learn"]);
+export const PAGES = new Set<ScreenName>(["title", "modes", "setup", "journey", "learn", "calendar", "daily-tasks"]);
 
 export const app = {
   /** main.js appState. */
@@ -56,10 +67,12 @@ export const app = {
   selection: null as Loc | null,
   hintShown: null as Action | null,
   hintUntil: 0,
+  rewind: null as { search: ReturnType<typeof Solver.lastSolvableMove>; remaining: number | null } | null,
+  solutionReplay: null as SolutionReplay | null,
   /** Input lock until (game seconds): the shortest resolution phase. */
   resolvingUntil: 0,
   /** Setup screen picks (ui.js setupConfig). */
-  setup: { level: "easy", challengeId: Content.CHALLENGES[0]!.id, scoreBand: "medium", scoreProfile: "wildwood" },
+  setup: { level: "easy", onePass: false, drawCount: 1 as 1 | 3, vegas: false, winnableOnly: true, shuffle: "medium" as ShuffleStrength, challengeId: Content.CHALLENGES[0]!.id, scoreBand: "medium", scoreProfile: "wildwood" },
   results: null as (() => ResultsView) | null,
   resultsCtx: null as { mode: string; next?: number | string | null; isLast?: boolean; retry?: boolean } | null,
   lb: null as platform.Posted | "posting" | null,
@@ -81,8 +94,9 @@ onFixedUpdate((step) => {
   if (hidden) return;
   clockMs += step * 1000;
   tickCount++;
-  // session.tick every second of game time (main.js setInterval 1000).
-  if (tickCount % 60 === 0 && app.session && app.phase === "active" && !app.session.paused) {
+  // Daily clock tasks expire when the countdown reaches its deadline.
+  if ((tickCount % 60 === 0 || app.config?.dailyTask === "clock") &&
+      app.session && app.phase === "active" && !app.session.paused && !app.rewind) {
     const fail = app.session.tick();
     if (fail) afterDispatch(fail);
   }
@@ -167,6 +181,16 @@ export const actions = {
   /** Play: resume the saved round, else the mode select (main.js onPlay). */
   play(): void { if (!resumeSavedGame()) showScreen({ name: "modes" }); },
   quickStart(mode: string): void { startGame({ mode }); },
+  calendar(day = dailyInfo().day): void { showScreen({ name: "calendar", month: day.slice(0, 7), day }); },
+  calendarPlay(day: string): void {
+    const today = dailyInfo().day;
+    if (day <= today) startGame({ mode: "daily", dailyDay: day, dailyArchive: day < today });
+  },
+  dailyTasks(day = dailyInfo().day): void { showScreen({ name: "daily-tasks", day }); },
+  dailyTaskPlay(day: string, task: DailyTaskId): void {
+    const today = dailyInfo().day;
+    if (day <= today) startGame({ mode: "daily", dailyDay: day, dailyArchive: day < today, dailyTask: task });
+  },
   modeSelect(mode: string): void {
     if (mode === "journey") { showScreen({ name: "journey" }); return; }
     if (mode === "learn") { showScreen({ name: "learn" }); return; }
@@ -176,7 +200,7 @@ export const actions = {
   lessonPick(id: string): void { startGame({ mode: "learn", lessonId: id }); },
   startSetup(mode: SetupMode, stage?: number): void {
     const s = app.setup;
-    if (mode === "practice") startGame({ mode, level: s.level });
+    if (mode === "practice") startGame({ mode, level: s.level, onePass: s.onePass, drawCount: s.drawCount, vegas: s.vegas, winnableOnly: s.winnableOnly, shuffle: s.shuffle });
     else if (mode === "challenge") startGame({ mode, challengeId: s.challengeId });
     else if (mode === "score") startGame({ mode, scoreBand: s.scoreBand, scoreProfile: s.scoreProfile });
     else if (mode === "journey") startGame({ mode, stage: stage ?? nextJourneyIndex() });
@@ -193,7 +217,8 @@ export const actions = {
 // ------------------------------------------------------------------ game lifecycle (main.js startGame …)
 function saveSnapshot(): void {
   const s = app.session;
-  if (!s || s.isFinished()) return;
+  if (!s || s.isFinished() || app.solutionReplay || app.phase === "results") return;
+  Save.recordVegasRound(platform.save(), s.sessionId, s.envelope.commands.length, s.state.vegasDelta);
   // JSON round trip: the rulesets' Infinity (unlimited recycles) is not JSON (rules.js reads null as unlimited).
   platform.save().session = JSON.parse(JSON.stringify({ ...s.snapshot(), restartConfig: app.config }));
   platform.persist();
@@ -206,8 +231,24 @@ function configForSession(sess: Session): Config {
   if (sess.mode === "challenge") cfg.challengeId = sess.contentId;
   else if (sess.mode === "learn") cfg.lessonId = sess.contentId;
   else if (sess.mode === "journey") { const i = Content.JOURNEY.findIndex((s) => s.id === sess.contentId); if (i >= 0) cfg.stage = i; }
-  else if (sess.mode === "practice") { const m = /^practice-(.+)-(\d+)$/.exec(sess.contentId || ""); if (m) { cfg.level = m[1]; cfg.salt = +m[2]!; } }
-  else if (sess.mode === "score") { const m = /^score-(.+)-(.+)-(\d+)$/.exec(sess.contentId || ""); if (m) { cfg.scoreProfile = m[1]; cfg.scoreBand = m[2]; } }
+  else if (sess.mode === "practice") {
+    const m = /^practice-(random-)?([a-z]+)-(\d+)(?:-(easy|hard))?$/.exec(sess.contentId || "");
+    if (m) {
+      cfg.winnableOnly = !m[1];
+      cfg.level = m[2];
+      cfg.salt = +m[3]!;
+      if (m[4] === "easy" || m[4] === "hard") cfg.shuffle = m[4];
+    }
+    cfg.onePass = sess.state.ruleset.maxRedeals === 0;
+    cfg.drawCount = sess.state.ruleset.drawCount === 3 ? 3 : 1;
+    cfg.vegas = sess.state.ruleset.vegas === true;
+  } else if (sess.mode === "daily") {
+    const match = /^daily-(\d{4}-\d{2}-\d{2})(?:-(.+))?$/.exec(sess.contentId);
+    const dailyDay = match?.[1];
+    if (dailyDay && Number.isFinite(Date.parse(dailyDay))) cfg.dailyDay = dailyDay;
+    cfg.dailyTask = Content.DAILY_TASKS.find(({ id }) => id === match?.[2])?.id;
+    cfg.drawCount = sess.state.ruleset.drawCount === 3 ? 3 : 1;
+  } else if (sess.mode === "score") { const m = /^score-(.+)-(.+)-(\d+)$/.exec(sess.contentId || ""); if (m) { cfg.scoreProfile = m[1]; cfg.scoreBand = m[2]; } }
   return cfg;
 }
 
@@ -220,18 +261,29 @@ export function startGame(config: Config): void {
     const initialState = Rules.createCustomGame(lesson.layout, lesson.ruleset, 0);
     opts = { mode: "learn", contentId: lesson.id, seed: 0, ruleset: initialState.ruleset, layout: lesson.layout, lessonSteps: lesson.steps, ranked: false, initialState };
   } else {
-    let d: { id: string; seed: number; ruleset: unknown; ranked?: boolean; constraint?: { type: string; limitMs?: number; limit?: number } | null } | undefined;
-    if (config.mode === "daily") d = dailyInfo();
-    else if (config.mode === "journey") d = Content.journeyStage(config.stage ?? nextJourneyIndex());
+    const randomPractice = config.mode === "practice" && config.winnableOnly === false;
+    let d: { id: string; seed: number; ruleset: Partial<Ruleset> & { targets?: number[] }; ranked?: boolean; constraint?: { type: string; limitMs?: number; limit?: number } | null } | undefined;
+    if (config.mode === "daily") {
+      const requested = config.dailyDay ? new Date(config.dailyDay) : platform.now();
+      const date = Number.isFinite(requested.getTime()) ? requested : platform.now();
+      const daily = config.dailyTask ? Content.dailyTaskInfo(date, config.dailyTask, config.drawCount) : Content.dailyInfo(date, config.drawCount);
+      if (!daily) { toast(T("That table is unavailable — pick another."), true); return; }
+      config.dailyDay = daily.day;
+      config.drawCount = daily.ruleset.drawCount === 3 ? 3 : 1;
+      d = daily;
+    } else if (config.mode === "journey") d = Content.journeyStage(config.stage ?? nextJourneyIndex());
     else if (config.mode === "challenge") d = config.challengeId ? Content.challengeById(config.challengeId) : undefined;
     else if (config.mode === "score") d = Content.scoreChaseDeal(config.scoreProfile || "wildwood", config.scoreBand || "medium", 0);
     else {
-      if (config.salt === undefined) config.salt = save.stats.games; // pin the deal so Replay is identical
-      d = Content.practiceDeal(config.level || "easy", config.salt);
+      if (config.salt === undefined) config.salt = randomPractice ? Math.floor(Math.random() * 0x100000000) : save.stats.games;
+      d = Content.practiceDeal(config.level || "easy", config.salt, config.onePass, config.drawCount, !randomPractice, config.shuffle);
     }
     if (!d) { toast(T("That table is unavailable — pick another."), true); showScreen({ name: "modes" }); return; }
-    const { layout } = Solver.generateWinnableLayout(d.seed, d.ruleset);
-    const initialState = Rules.createCustomGame(layout, d.ruleset, d.seed);
+    const layout = config.mode === "practice"
+      ? Solver.choosePracticeLayout(d.seed, d.ruleset, !randomPractice, config.shuffle ?? "medium").layout
+      : Solver.generateWinnableLayout(d.seed, d.ruleset).layout;
+    const ruleset = config.mode === "practice" && config.vegas ? { ...d.ruleset, vegas: true } : d.ruleset;
+    const initialState = Rules.createCustomGame(layout, ruleset, d.seed);
     initialState.custom = false;
     const c = d.constraint ?? null;
     opts = {
@@ -252,6 +304,11 @@ export function startGame(config: Config): void {
 function attach(config: Config, session: Session, instant: boolean): void {
   app.config = config;
   app.session = session;
+  if (session.mode === "practice") {
+    app.setup.winnableOnly = config.winnableOnly !== false;
+    app.setup.vegas = config.vegas === true;
+    app.setup.shuffle = config.shuffle ?? "medium";
+  }
   app.selection = null;
   app.hintShown = null;
   app.results = null;
@@ -273,7 +330,11 @@ export function restartGame(): void {
   void mode;
 }
 export function leaveGame(): void {
-  if (app.session && !app.session.isFinished()) app.session.dispatch({ type: "concede" });
+  const s = app.session;
+  if (s && !s.isFinished()) {
+    s.dispatch({ type: "concede" });
+    Save.recordVegasRound(platform.save(), s.sessionId, s.envelope.commands.length, s.state.vegasDelta);
+  }
   clearSnapshot();
   app.session = null;
   app.selection = null;
@@ -281,8 +342,13 @@ export function leaveGame(): void {
   showScreen({ name: "title" });
 }
 export function pauseGame(): void {
+  if (app.solutionReplay) { toggleSolutionReplay(); return; }
   const s = app.session;
   if (!s || s.isFinished() || app.phase !== "active") return;
+  if (app.rewind) {
+    if (app.rewind.remaining !== null) return;
+    cancelRewind();
+  }
   s.pause();
   audio.play("pause");
   app.phase = "paused";
@@ -305,7 +371,7 @@ function resumeSavedGame(): boolean {
   let session: Session | null = null;
   try { session = SessionClass.restore(snap, sessionNow); } catch { session = null; }
   if (!session || session.state.status !== "active") { clearSnapshot(); return false; }
-  const config = (snap.restartConfig as Config | undefined) ?? configForSession(session);
+  const config = { ...configForSession(session), ...(snap.restartConfig as Config | undefined) };
   session._journeyStage = session.mode === "journey" ? Content.JOURNEY.find((s) => s.id === session!.contentId) ?? null : null;
   attach(config, session, true);
   session.resume();
@@ -336,7 +402,8 @@ export function constraintText(): string {
 }
 export function canAcceptInput(): boolean {
   const s = app.session;
-  return !!s && app.phase === "active" && !s.paused && !s.isFinished() && now() >= app.resolvingUntil && !app.screens.length;
+  return !!s && app.phase === "active" && !s.paused && !s.isFinished() && !app.rewind && !app.solutionReplay &&
+    now() >= app.resolvingUntil && !app.screens.length;
 }
 function lockInputBriefly(): void { app.resolvingUntil = now() + (preferences().reducedMotion ? 0.04 : 0.22); }
 
@@ -478,6 +545,7 @@ function afterDispatch(events: GameEvent[]): void {
     if (e.type === "flip") audio.play("flip");
     if (e.type === "win") audio.play("win");
     if (e.type === "lose") audio.play("lose");
+    if (e.type === "redo") { audio.play("undo"); announce(T("Redo")); }
   }
   const mv = events.find((e) => e.type === "move");
   if (mv) {
@@ -518,6 +586,143 @@ export function doUndo(): void {
   refreshBoard();
   saveSnapshot();
   announce(T("Undone."));
+}
+export function rewindToSolvableMove(): void {
+  const s = app.session;
+  if (!s || !canAcceptInput() || !s.state.ruleset.allowUndo || !s.state.history?.length) return;
+  if (Rules.legalActions(s.state).length > 0) return;
+  app.rewind = {
+    search: Solver.lastSolvableMove(s.state.history, s.constraint?.type === "moves" ? s.constraint.limit : undefined),
+    remaining: null,
+  };
+  s.pause();
+}
+export function cancelRewind(): void {
+  if (app.rewind?.remaining !== null) return;
+  app.rewind = null;
+  app.session?.resume();
+}
+function updateRewind(): void {
+  const job = app.rewind, s = app.session;
+  if (!job || !s) return;
+  if (job.remaining === null) {
+    for (let budget = 0; budget < 24; budget++) {
+      const result = job.search.next();
+      if (!result.done) continue;
+      if (!result.value) {
+        cancelRewind();
+        toast(T("No earlier solution found."));
+        announce(T("No earlier solution found."));
+        return;
+      }
+      job.remaining = result.value.undos;
+      s.resume();
+      break;
+    }
+  }
+  if (job.remaining === null) return;
+  if (job.remaining > 0) {
+    if (!s.undo().ok) {
+      app.rewind = null;
+      refreshBoard(true);
+      saveSnapshot();
+      invalid(T("Cannot undo."));
+      return;
+    }
+    job.remaining--;
+    if (job.remaining > 0) return;
+  }
+  app.rewind = null;
+  clearSelection();
+  app.hintShown = null;
+  render.setHint(null);
+  refreshBoard(true);
+  updateMusic();
+  saveSnapshot();
+  const message = T("Rewound to a solvable move.");
+  toast(message);
+  announce(message);
+}
+export function watchSolution(): void {
+  const original = app.session;
+  if (!original || original.mode === "learn" || !canAcceptInput()) return;
+  const opening = Rules.replayInitialState(original.envelope);
+  const ruleset = { ...opening.ruleset, targets: opening.tableau.map((pile) => pile.length) };
+  const candidate = original.mode === "practice"
+    ? Solver.choosePracticeLayout(opening.seed, ruleset, app.config?.winnableOnly !== false, app.config?.shuffle ?? "medium").certificate
+    : Solver.generateWinnableLayout(opening.seed, ruleset).certificate;
+  const moveLimit = original.constraint?.type === "moves" ? original.constraint.limit : undefined;
+  original.pause();
+  clearSelection();
+  app.hintShown = null;
+  render.setHint(null);
+  app.solutionReplay = {
+    original, opening, search: Solver.solvedReplay(opening, candidate, moveLimit),
+    moves: null, cursor: 0, nextAt: 0, playing: false,
+  };
+}
+export function closeSolutionReplay(): void {
+  const replay = app.solutionReplay;
+  if (!replay) return;
+  app.solutionReplay = null;
+  app.session = replay.original;
+  replay.original.resume();
+  refreshBoard(true);
+  updateMusic();
+}
+export function toggleSolutionReplay(): void {
+  const replay = app.solutionReplay;
+  if (!replay?.moves || replay.cursor === replay.moves.length) return;
+  replay.playing = !replay.playing;
+  replay.nextAt = now();
+}
+function updateSolutionReplay(): void {
+  const replay = app.solutionReplay;
+  if (!replay) return;
+  if (!replay.moves) {
+    for (let budget = 0; budget < 24; budget++) {
+      const result = replay.search.next();
+      if (!result.done) continue;
+      if (!result.value) {
+        closeSolutionReplay();
+        toast(T("No solution found."));
+        announce(T("No solution found."));
+        return;
+      }
+      replay.moves = result.value;
+      replay.playing = true;
+      replay.nextAt = now() + 0.6;
+      const { opening, original } = replay;
+      app.session = new SessionClass({
+        mode: original.mode, contentId: original.contentId, seed: opening.seed, ruleset: opening.ruleset,
+        initialState: opening, now: sessionNow, ranked: false,
+      });
+      render.newDeal(opening.seed || 1);
+      render.setState(opening, true);
+      return;
+    }
+    return;
+  }
+  if (!replay.playing || now() < replay.nextAt) return;
+  const command = replay.moves[replay.cursor];
+  const session = app.session!;
+  if (!command) { replay.playing = false; return; }
+  const result = Rules.applyCommand(session.state, command);
+  if (!result.ok) {
+    closeSolutionReplay();
+    toast(T("No solution found."));
+    return;
+  }
+  session.state = result.state;
+  session.state.history = [];
+  render.setState(result.state);
+  updateMusic();
+  replay.cursor++;
+  replay.nextAt = now() + 0.38;
+  if (replay.cursor === replay.moves.length) {
+    replay.playing = false;
+    announce(T("Every foundation stands complete."));
+  }
 }
 export function doHint(): void {
   if (!app.session || !canAcceptInput()) return;
@@ -576,6 +781,8 @@ function finishRound(): void {
   const b = s.breakdown();
   const won = b.status === "won";
   const save = platform.save();
+  Save.recordDrawResult(save.drawResults, s.sessionId, s.state.ruleset.drawCount, won);
+  Save.recordVegasRound(save, s.sessionId, s.envelope.commands.length, s.state.vegasDelta);
   const stats = save.stats, progress = save.progress;
   save.session = null;
   stats.games += 1;
@@ -618,16 +825,26 @@ function finishRound(): void {
       app.resultsCtx = { mode: "journey", next: stage.index, retry: true };
       nextLabel = () => T("Try again");
     }
+  } else if (s.mode === "daily" && app.config?.dailyTask) {
+    const day = app.config.dailyDay ?? dailyInfo().day;
+    if (won) progress.dailyTasks[`${day}/${app.config.dailyTask}`] = true;
+    app.resultsCtx = { mode: "daily-task", next: day };
+    nextLabel = () => T("Daily tasks");
+    if (won) progressNote = () => T("Daily task complete.");
   } else if (s.mode === "daily") {
-    const day = dailyInfo().day;
-    if (won && !progress.dailies[day]) {
+    const day = app.config?.dailyDay ?? dailyInfo().day;
+    if (won && !progress.dailies[day]?.won) {
       progress.dailies[day] = { score: b.total, moves: b.moves, ms: b.ms, won: true };
       stats.dailyCompleted += 1;
       if (stats.dailyCompleted >= 5 && platform.unlock("daily_devotion")) newly.push("Daily Devotion");
     }
-    platform.addScore({ mode: "daily", seed: b.seed, rulesetKey: "daily", score: b.total, moves: b.moves, ms: b.ms, assists: b.undos + b.hints > 0, date: day, status: b.status, invalids: b.invalids, sessionId: s.sessionId });
+    const rulesetKey = s.state.ruleset.drawCount === 3 ? "daily-draw-3" : "daily";
+    platform.addScore({ mode: "daily", seed: b.seed, rulesetKey, score: b.total, moves: b.moves, ms: b.ms, assists: b.undos + b.hints > 0, date: day, status: b.status, invalids: b.invalids, sessionId: s.sessionId });
     app.resultsCtx = { mode: "daily" };
-    progressNote = () => (won ? T("Daily complete — see you tomorrow.") : T("The daily remains unconquered."));
+    if (app.config?.dailyArchive) nextLabel = () => T("Daily calendar");
+    progressNote = () => won
+      ? app.config?.dailyArchive ? T("Saved to the local board.") : T("Daily complete — see you tomorrow.")
+      : T("The daily remains unconquered.");
   } else if (s.mode === "challenge") {
     if (won) {
       const prev = progress.challenges[s.contentId];
@@ -651,9 +868,9 @@ function finishRound(): void {
     nextLabel: nextLabel() || (mode !== "journey" ? T("New deal") : null),
   });
   showResults();
-  // Signed in, every won round (any mode but lessons) posts its total to the high-score board.
+  // Archived deals and task variants stay outside the hosted score board.
   app.lb = null;
-  if (won && platform.signedIn()) {
+  if (won && !app.config?.dailyArchive && !app.config?.dailyTask && platform.signedIn()) {
     app.lb = "posting";
     const sess = s;
     void platform.postScore(b.total).then((r) => { if (app.session === sess) app.lb = r; });
@@ -686,8 +903,24 @@ export function resultsAction(action: "replay" | "next" | "home"): void {
       return;
     }
     if (ctx.mode === "journey") { startGame({ mode: "journey", stage: ctx.next as number }); return; }
-    if (ctx.mode === "daily") { goHome(); return; }
-    if (ctx.mode === "practice") { startGame({ mode: "practice", level: app.config?.level, salt: platform.save().stats.games }); return; }
+    if (ctx.mode === "daily-task") {
+      app.session = null;
+      app.phase = "title";
+      actions.dailyTasks(typeof ctx.next === "string" ? ctx.next : undefined);
+      return;
+    }
+    if (ctx.mode === "daily") {
+      if (app.config?.dailyArchive) {
+        app.session = null;
+        app.phase = "title";
+        actions.calendar(app.config.dailyDay);
+      } else goHome();
+      return;
+    }
+    if (ctx.mode === "practice") {
+      startGame({ ...app.config, mode: "practice", salt: undefined });
+      return;
+    }
     app.session = null;
     app.phase = "title";
     showScreen({ name: "setup", mode: ctx.mode as SetupMode });
@@ -745,6 +978,10 @@ onAction((e) => {
   if (app.screens.length) return; // screens handle their own keys (Escape closes the top one)
   if (!app.session || app.phase !== "active") return;
   if (a === "pause") { if (fresh()) pauseGame(); return; }
+  if (app.solutionReplay) {
+    if (a === "cancel" && fresh()) closeSolutionReplay();
+    return;
+  }
   if (a === "cancel") {
     if (!fresh()) return;
     if (app.selection) { clearSelection(); app.selection = null; refreshBoard(); } else pauseGame();
@@ -875,6 +1112,7 @@ onSessionEnded(() => toast(S("signedOut"))); // keep playing locally
 onSuspend(() => {
   hidden = true;
   awayAt = Date.now();
+  if (app.solutionReplay) closeSolutionReplay();
   // Backgrounding pauses the round (visibilitychange → pauseGame).
   if (app.phase === "active" && app.session && !app.screens.length) pauseGame();
   else saveSnapshot();
@@ -894,6 +1132,8 @@ onResume(() => {
 let frameDt = 0;
 onUpdate((dt) => {
   frameDt = dt;
+  if (!hidden) updateRewind();
+  if (!hidden) updateSolutionReplay();
   applyLook();
   applyTokens(platform.options.theme, ui.preferences().highContrast);
   audio.update();

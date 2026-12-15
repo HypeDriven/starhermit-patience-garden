@@ -1,6 +1,6 @@
 # A phone held sideways (844 x 390 at 3x): the title, the mode select and setup by touch, a Practice
-# deal on the glasshouse with the rails' drawer (ℹ), a draw from the tray, a hint, then the pause
-# screen and its Settings, back to the deal.
+# deal on the glasshouse with the rails' drawer (ℹ), a touch card move, a draw from the tray, a hint,
+# then the pause screen and its Settings, back to the same deal.
 # viewport 844x390@3
 until 600 Patience
 frames 10
@@ -22,9 +22,16 @@ expect GARDEN
 save land-drawer
 touch =Toggle objective panel
 frames 10
+touch =Three of Diamonds
+frames 10
+touch =Four of Spades
+frames 40
+expect ↦ 1
+expect 20 hidden
+save land-moved
 touch ⟳ Draw
 frames 30
-expect ↦ 1
+expect ↦ 2
 touch ✦ Hint
 frames 20
 expect Hint:
@@ -41,3 +48,4 @@ frames 10
 touch =Resume
 frames 20
 expect Practice
+expect ↦ 2

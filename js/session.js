@@ -122,6 +122,12 @@ export class Session {
       this._resumedAt = this.now();
       return { ok: false, error: r.error };
     }
+    const violation = this._constraintViolation(r.state, withClock.elapsedMs);
+    if (violation) {
+      const events = [];
+      this._fail(violation, events);
+      return { ok: true, events };
+    }
     this._seenCommands.add(id);
     this.state = r.state;
     this._resumedAt = this.now();
@@ -135,26 +141,24 @@ export class Session {
       this.lessonIndex++;
       r.events.push({ type: 'lesson-step' });
     }
-    this._checkConstraint(r.events);
     return { ok: true, events: r.events, lessonAdvanced: !!step };
   }
 
-  _checkConstraint(events) {
-    if (!this.constraint || this.ended || this.state.status !== 'active') return;
+  _constraintViolation(state, elapsedMs) {
     const c = this.constraint;
-    if (c.type === 'moves' && this.state.moves > c.limit) {
-      this._fail('move-limit-exceeded', events);
-    } else if (c.type === 'redeals' && this.state.redealsUsed > c.limit) {
-      this._fail('redeal-limit-exceeded', events);
-    }
+    if (c?.type === 'moves' && state.moves > c.limit) return 'move-limit-exceeded';
+    if (c?.type === 'redeals' && state.redealsUsed > c.limit) return 'redeal-limit-exceeded';
+    if (c?.type === 'time' && elapsedMs > c.limitMs) return 'time-limit-exceeded';
+    return null;
   }
 
   /** Called on a timer by the host to enforce time constraints. */
   tick() {
-    if (this.ended || this.paused || !this.constraint) return null;
-    if (this.constraint.type === 'time' && this.elapsedMs() > this.constraint.limitMs) {
+    if (this.ended || this.paused || this.state.status !== 'active') return null;
+    const violation = this._constraintViolation(this.state, this.elapsedMs());
+    if (violation) {
       const events = [];
-      this._fail('time-limit-exceeded', events);
+      this._fail(violation, events);
       return events;
     }
     return null;
@@ -162,11 +166,14 @@ export class Session {
 
   _fail(reason, events) {
     const withClock = { ...this.state, elapsedMs: this.elapsedMs() };
-    const r = applyCommand(withClock, { id: nextCommandId(), type: 'fail', reason });
+    const command = { id: nextCommandId(), type: 'fail', reason, elapsedMs: withClock.elapsedMs, countMove: false };
+    const r = applyCommand(withClock, command);
     if (r.ok) {
       this.state = r.state;
+      this._resumedAt = this.now();
+      this._seenCommands.add(command.id);
+      this.envelope.commands.push(command);
       events.push(...r.events);
-      this._finalize();
     }
   }
 
@@ -286,6 +293,7 @@ export class Session {
       sessionId: this.sessionId,
       state: serialize(this.state),
       history: (this.state.history || []).slice(-60),
+      redoHistory: (this.state.redoHistory || []).slice(-60),
       envelope: this.envelope,
       savedAt: Date.now(),
     };
@@ -309,6 +317,7 @@ export class Session {
     session.envelope = snap.envelope;
     const state = deserialize(snap.state);
     state.history = snap.history || [];
+    state.redoHistory = snap.redoHistory || [];
     session.state = state;
     session._initialState = null;
     return session;

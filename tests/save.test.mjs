@@ -4,8 +4,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   emptySave, normalize, mergeSave, sameSave, readForeign, addScore, unlockAchievement, pickOptions,
-  DEFAULT_OPTIONS, OPTION_KEYS, BROWSER_KEYS,
+  DEFAULT_OPTIONS, OPTION_KEYS, BROWSER_KEYS, recordVegasRound, vegasBalance,
+  recordDrawResult, drawRuleStats,
 } from '../js/save.js';
+
+test('draw rule stats merge completed sessions once and leave older career stats intact', () => {
+  const old = normalize({ stats: { version: 1, games: 12, wins: 5 } });
+  const other = emptySave();
+  recordDrawResult(old.drawResults, 's-one', 1, true);
+  recordDrawResult(other.drawResults, 's-one', 1, true);
+  recordDrawResult(other.drawResults, 's-three', 3, false);
+  recordDrawResult(other.drawResults, 's-three-won', 3, true);
+  const merged = mergeSave(old, other);
+  assert.deepEqual(drawRuleStats(merged), { 1: { games: 1, wins: 1 }, 3: { games: 2, wins: 1 } });
+  assert.equal(merged.stats.games, 12);
+  assert.ok(sameSave(merged, mergeSave(other, old)));
+});
 
 test('normalize fills missing documents and drops stale versions', () => {
   const s = normalize({ progress: { version: 1, journey: { j: { stars: 2 } } }, stats: { version: 0, games: 9 }, session: 'x' });
@@ -15,6 +29,19 @@ test('normalize fills missing documents and drops stale versions', () => {
   assert.equal(s.session, null);
   assert.deepEqual(s.scores.entries, []);
   assert.ok(sameSave(normalize(null), emptySave()));
+});
+
+test('Daily task completions merge by day and variant, separately from the standard Daily', () => {
+  const remote = emptySave(), local = emptySave();
+  remote.progress.dailyTasks['2026-12-03/clock'] = true;
+  local.progress.dailyTasks['2026-12-03/no-undo'] = true;
+  local.progress.dailyTasks['2026-12-04/clock'] = true;
+  const merged = mergeSave(remote, local);
+  assert.deepEqual(merged.progress.dailyTasks, {
+    '2026-12-03/clock': true, '2026-12-03/no-undo': true, '2026-12-04/clock': true,
+  });
+  assert.deepEqual(merged.progress.dailies, {});
+  assert.deepEqual(normalize({ progress: { version: 1, dailyTasks: null } }).progress.dailyTasks, {});
 });
 
 test('mergeSave keeps both copies\' records and this device\'s round in progress', () => {
@@ -32,6 +59,22 @@ test('mergeSave keeps both copies\' records and this device\'s round in progress
   assert.equal(m.stats.games, 4);
   assert.equal(m.session.mode, 'practice');
   assert.equal(mergeSave(remote, emptySave()).session.mode, 'daily', 'no local round: the remote one');
+});
+
+test('Vegas balance carries across rounds and merged saves without counting the same round twice', () => {
+  const local = emptySave();
+  recordVegasRound(local, 's-first', 1, -1);
+  recordVegasRound(local, 's-second', 2, 1);
+  const remote = normalize(JSON.parse(JSON.stringify(local)));
+  recordVegasRound(remote, 's-first', 2, 0);
+  recordVegasRound(remote, 's-third', 1, -1);
+  recordVegasRound(local, 's-fourth', 3, 2);
+  const merged = mergeSave(remote, local);
+  assert.equal(vegasBalance(merged), 2);
+  assert.equal(vegasBalance(mergeSave(merged, merged)), 2);
+  assert.equal(vegasBalance(mergeSave(local, remote)), 2);
+  recordVegasRound(merged, 's-first', 1, -1);
+  assert.equal(vegasBalance(merged), 2);
 });
 
 test('readForeign reads the browser build\'s cloud documents and their settings', () => {

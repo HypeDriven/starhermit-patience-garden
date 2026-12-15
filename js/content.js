@@ -266,15 +266,16 @@ export const PRACTICE_LEVELS = [
   { id: 'thorny',  label: 'Thorny',  profile: 'wildwood', band: 'hard',   text: 'The full garden, unkind.' },
 ];
 
-export function practiceDeal(levelId, salt = 0) {
+export function practiceDeal(levelId, salt = 0, onePass = false, drawCount = 1, winnableOnly = true, shuffle = 'medium') {
   const level = PRACTICE_LEVELS.find((l) => l.id === levelId) || PRACTICE_LEVELS[1];
-  const picked = pickSeed(level.profile, level.band, salt);
   const profile = PROFILES[level.profile];
+  const seed = winnableOnly ? pickSeed(level.profile, level.band, salt).seed : hashString(`practice-random/${level.id}/${salt}`);
+  const variation = shuffle === 'easy' || shuffle === 'hard' ? `-${shuffle}` : '';
   return {
-    id: `practice-${level.id}-${salt}`,
+    id: `practice-${winnableOnly ? '' : 'random-'}${level.id}-${salt}${variation}`,
     version: CONTENT_VERSION,
-    seed: picked.seed,
-    ruleset: { suitCount: profile.suitCount, targets: profile.targets.slice() },
+    seed,
+    ruleset: { suitCount: profile.suitCount, targets: profile.targets.slice(), maxRedeals: onePass ? 0 : Infinity, drawCount },
     ranked: false,
     level: level.id,
     label: level.label,
@@ -285,17 +286,41 @@ export function practiceDeal(levelId, salt = 0) {
 // Daily — one shared seed and ruleset per UTC day
 // ---------------------------------------------------------------------------
 
-export function dailyInfo(date = new Date()) {
+const DAILY_DRAW_ROTATION_START = Date.UTC(2026, 11, 4);
+
+export function dailyInfo(date = new Date(), savedDrawCount) {
   const day = date.toISOString().slice(0, 10); // UTC day boundary
   const seed = hashString(`patience-garden/daily/${day}`) >>> 0;
+  const dayOffset = Math.floor((date.getTime() - DAILY_DRAW_ROTATION_START) / 86_400_000);
+  const drawCount = savedDrawCount ?? (dayOffset >= 0 && dayOffset % 2 === 0 ? 3 : 1);
   return {
     id: `daily-${day}`,
     version: CONTENT_VERSION,
     day,
     seed,
-    ruleset: { suitCount: 4, targets: PROFILES.wildwood.targets.slice() },
+    ruleset: { suitCount: 4, targets: PROFILES.wildwood.targets.slice(), drawCount },
     ranked: false,
     expectedMinutes: 12,
+  };
+}
+
+export const DAILY_TASKS = [
+  { id: 'move-cap', constraint: { type: 'moves', limit: 100 } },
+  { id: 'clock', constraint: { type: 'time', limitMs: 360_000 } },
+  { id: 'one-pass', ruleset: { maxRedeals: 0 }, constraint: { type: 'redeals', limit: 0 } },
+  { id: 'draw-three', ruleset: { drawCount: 3 } },
+  { id: 'no-undo', ruleset: { allowUndo: false } },
+];
+
+/** A variant uses the day's seed, with its own stable completion and replay identity. */
+export function dailyTaskInfo(date, taskId, savedDrawCount) {
+  const task = DAILY_TASKS.find(({ id }) => id === taskId);
+  if (!task) return undefined;
+  const daily = dailyInfo(date, savedDrawCount);
+  return {
+    ...daily, id: `${daily.id}-${task.id}`,
+    ruleset: { ...daily.ruleset, ...task.ruleset },
+    constraint: task.constraint ?? null,
   };
 }
 
@@ -303,6 +328,28 @@ export function msUntilNextDaily(now = new Date()) {
   const next = new Date(now);
   next.setUTCHours(24, 0, 0, 0);
   return next.getTime() - now.getTime();
+}
+
+/** UTC dates for one calendar month, with completion read from existing Daily wins. */
+export function dailyMonth(month, today, dailies) {
+  const first = new Date(`${month}-01T00:00:00Z`);
+  const previous = new Date(first);
+  previous.setUTCMonth(first.getUTCMonth() - 1);
+  const next = new Date(first);
+  next.setUTCMonth(first.getUTCMonth() + 1);
+  const last = new Date(next);
+  last.setUTCDate(0);
+  const days = Array.from({ length: last.getUTCDate() }, (_, index) => {
+    const date = `${month}-${String(index + 1).padStart(2, '0')}`;
+    return { date, available: date <= today, won: date <= today && dailies[date]?.won === true };
+  });
+  return {
+    days,
+    offset: first.getUTCDay(),
+    previous: month > '0001-01' ? previous.toISOString().slice(0, 7) : null,
+    next: month < today.slice(0, 7) ? next.toISOString().slice(0, 7) : null,
+    wins: days.filter((day) => day.won).length,
+  };
 }
 
 // ---------------------------------------------------------------------------

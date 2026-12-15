@@ -3,10 +3,9 @@
 // art per preset (js/gfx.js TABLE / BUDGETS: materials, face atlas, detail)
 // stays keyed by the quality tier, with the dust motes and win petals scaled
 // by the level's particle budget against the tier's anchor level (at most 2×).
-// The runtime owns the rest of what the old Graphics panel did: Auto and the
-// level choice, render scale and the pixel-ratio cap, adaptive resolution, the
-// frame-rate limit and readout. The old panel's per-effect overrides are not
-// offered (Options choose a level).
+// StarHermit Options owns Auto, the Custom effect caps, render scale, adaptive
+// resolution and the frame-rate limit. The graphics level still sets the
+// glasshouse's materials, detail and particle budgets.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 
