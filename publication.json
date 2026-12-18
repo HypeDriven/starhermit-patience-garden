@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:05.601667+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T17:16:03.221147+00:00",
+    "coverArtUpdatedAt": "2026-12-18T18:33:50.542323+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T17:16:03.199523+00:00",
+      "deployedAt": "2026-12-18T18:33:50.531196+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Arrange descending, alternating-color card stacks and build four suit foundations in a garden-themed solitaire game.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T17:16:03.810Z",
-  "sourceCommit": "7206b57866ce02187598918fc2df63ba2a9bce2b",
-  "bytesReceived": 5211712,
-  "archiveSha256": "46152812af088e047301a633b73ad25229c8059651369eae4992bf38e1fa33cd",
+  "publishedAt": "2026-12-18T18:33:50.670Z",
+  "sourceCommit": "b04f04665f2c6a701c7038b9b2c756baf0636762",
+  "bytesReceived": 5211744,
+  "archiveSha256": "b219158c7e456d728f7712ebf44a72779aa0dba2148858eb6c6d7f26b10bec29",
   "indexSha256": "46dd4383348c8177f442e73bd03b0967db555a23c83c09498ecf584cac092bca",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 5211712,
+    "bytesReceived": 5211744,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
